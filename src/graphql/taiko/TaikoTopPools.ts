@@ -8,6 +8,36 @@ import { ApolloError, gql, useQuery } from '@apollo/client'
 import { useMemo } from 'react'
 
 import { getClient } from '../thegraph/apollo'
+import { getTokenClientForChain } from './apollo'
+
+/**
+ * Volume and fees come from the token subgraph, because the pool subgraph has corrupted values.
+ * TODO: Read them from the pool subgraph again when https://github.com/taikoxyz/uniswap-interface/issues/65 is fixed.
+ */
+const TAIKO_VOLUME_QUERY = gql`
+  query TaikoVolume {
+    factories(first: 1) {
+      id
+      totalVolumeUSD
+      totalFeesUSD
+    }
+    pools(first: 1000) {
+      id
+      volumeUSD
+      feesUSD
+    }
+  }
+`
+
+function useTaikoVolume(chainId: number) {
+  return useQuery<{
+    factories: Array<{ totalVolumeUSD: string; totalFeesUSD: string }>
+    pools: Array<{ id: string; volumeUSD: string; feesUSD: string }>
+  }>(TAIKO_VOLUME_QUERY, {
+    client: getTokenClientForChain(chainId),
+    pollInterval: 60000,
+  })
+}
 
 /**
  * Pool data structure from Goldsky V3 subgraph
@@ -31,8 +61,6 @@ interface TaikoPool {
   sqrtPrice: string
   token0Price: string
   token1Price: string
-  volumeUSD: string
-  feesUSD: string
   txCount: string
   totalValueLockedUSD: string
   totalValueLockedToken0: string
@@ -64,8 +92,6 @@ const TAIKO_TOP_POOLS_QUERY = gql`
       sqrtPrice
       token0Price
       token1Price
-      volumeUSD
-      feesUSD
       txCount
       totalValueLockedUSD
       totalValueLockedToken0
@@ -124,15 +150,18 @@ export function useTopPoolsTaiko(
     },
     pollInterval: 60000, // Poll every 60 seconds
   })
+  const volume = useTaikoVolume(chainId)
 
   // Normalize pools for display
   const normalizedPools = useMemo(() => {
-    if (!data?.pools) return undefined
+    if (!data?.pools || !volume.data?.pools) return undefined
+
+    const volumeByPool = new Map(volume.data.pools.map((pool) => [pool.id, pool]))
 
     return data.pools.map((pool): NormalizedTaikoPool => {
       const tvlUSD = parseFloat(pool.totalValueLockedUSD)
-      const volumeUSD = parseFloat(pool.volumeUSD)
-      const feesUSD = parseFloat(pool.feesUSD)
+      const volumeUSD = parseFloat(volumeByPool.get(pool.id)?.volumeUSD ?? '0')
+      const feesUSD = parseFloat(volumeByPool.get(pool.id)?.feesUSD ?? '0')
       const feeTier = parseInt(pool.feeTier)
 
       // Calculate APR: (annual fees / TVL) * 100
@@ -159,12 +188,12 @@ export function useTopPoolsTaiko(
         apr: estimatedApr,
       }
     })
-  }, [data])
+  }, [data, volume.data])
 
   return {
     pools: normalizedPools,
-    loadingPools: loading,
-    error,
+    loadingPools: loading || volume.loading,
+    error: error ?? volume.error,
     refetch,
   }
 }
@@ -176,8 +205,6 @@ const TAIKO_PROTOCOL_STATS_QUERY = gql`
   query TaikoProtocolStats {
     factories(first: 1) {
       id
-      totalVolumeUSD
-      totalFeesUSD
       totalValueLockedUSD
       txCount
       poolCount
@@ -207,8 +234,6 @@ export function useProtocolStatsTaiko(chainId: number): UseProtocolStatsTaikoRes
 
   const { data, loading, error } = useQuery<{
     factories: Array<{
-      totalVolumeUSD: string
-      totalFeesUSD: string
       totalValueLockedUSD: string
       txCount: string
       poolCount: string
@@ -217,24 +242,25 @@ export function useProtocolStatsTaiko(chainId: number): UseProtocolStatsTaikoRes
     client,
     pollInterval: 60000,
   })
+  const volume = useTaikoVolume(chainId)
 
   const stats = useMemo(() => {
-    if (!data?.factories?.[0]) return undefined
-
-    const factory = data.factories[0]
+    const factory = data?.factories?.[0]
+    const factoryVolume = volume.data?.factories?.[0]
+    if (!factory || !factoryVolume) return undefined
 
     return {
-      totalVolumeUSD: parseFloat(factory.totalVolumeUSD),
+      totalVolumeUSD: parseFloat(factoryVolume.totalVolumeUSD),
       totalValueLockedUSD: parseFloat(factory.totalValueLockedUSD),
-      totalFeesUSD: parseFloat(factory.totalFeesUSD),
+      totalFeesUSD: parseFloat(factoryVolume.totalFeesUSD),
       txCount: parseInt(factory.txCount),
       poolCount: parseInt(factory.poolCount),
     }
-  }, [data])
+  }, [data, volume.data])
 
   return {
     stats,
-    loading,
-    error,
+    loading: loading || volume.loading,
+    error: error ?? volume.error,
   }
 }
