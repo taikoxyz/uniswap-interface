@@ -71,7 +71,7 @@ export const gnosisSafeConnection: Connection = {
   shouldDisplay: () => false,
 }
 
-export const walletConnectV2Connection: Connection = new (class implements Connection {
+const walletConnectV2Connection: Connection = new (class implements Connection {
   private initializer = (actions: Actions, defaultChainId = getDefaultChainId()) =>
     new WalletConnectV2({ actions, defaultChainId, onError })
 
