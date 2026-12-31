@@ -35,7 +35,7 @@ beforeEach(() => {
 afterEach(() => fetchMock.disableMocks())
 
 it('shows the volume, fees and APR of the last 24 hours', async () => {
-  mockSubgraph([hourData(1, '1000'), hourData(5, '600'), hourData(30, '800')])
+  mockSubgraph([hourData(0, '1000'), hourData(24, '600'), hourData(25, '800')])
   render(<PoolDetailsStats poolData={POOL} poolAddress={POOL_ADDRESS} chainId={TAIKO_MAINNET_CHAIN_ID} />)
 
   expect(await screen.findByText('$1.60K')).toBeInTheDocument()

@@ -1,4 +1,7 @@
 import { useWeb3React } from '@web3-react/core'
+import { TAIKO_MAINNET_CHAIN_ID } from 'config/chains'
+import { getTokenClientForChain } from 'graphql/taiko/apollo'
+import { getClient } from 'graphql/thegraph/apollo'
 import fetchMock from 'jest-fetch-mock'
 import { mocked } from 'test-utils/mocked'
 import { render, screen } from 'test-utils/render'
@@ -55,7 +58,9 @@ function mockSubgraphs(tokenSubgraph: string | { status: number }) {
   })
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  await getClient(TAIKO_MAINNET_CHAIN_ID).clearStore()
+  await getTokenClientForChain(TAIKO_MAINNET_CHAIN_ID)?.clearStore()
   fetchMock.enableMocks()
   // CRA resets all mocks between tests, including the internal ones of jest-fetch-mock.
   fetchMock.resetMocks()
@@ -91,4 +96,5 @@ it('still shows the pools when the token subgraph is down', async () => {
   render(<PoolsTable />)
 
   expect(await screen.findByText('$16.42M')).toBeInTheDocument()
+  expect(screen.getByText('>$999T')).toBeInTheDocument()
 })
