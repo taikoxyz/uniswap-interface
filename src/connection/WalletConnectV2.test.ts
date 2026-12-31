@@ -130,6 +130,23 @@ it('asks a wallet without Taiko to add it when switching', async () => {
   )
 })
 
+it('uses Taiko after the wallet adds it, even if the wallet does not announce a switch', async () => {
+  const { connector, store } = await connectToWalletWith(ETHEREUM)
+  mockRelay.request.mockImplementation(async () => {
+    const chains = [ETHEREUM, TAIKO]
+    const accounts = chains.map((chain) => `${chain}:${ADDRESS}`)
+    mockRelay.emit('session_update', {
+      topic: 'topic',
+      params: { namespaces: { eip155: { chains, accounts, methods: [], events: [] } } },
+    })
+    return null
+  })
+
+  await connector.activate(ADD_TAIKO)
+
+  expect(store.getState()).toMatchObject({ chainId: TAIKO_MAINNET_CHAIN_ID, accounts: [ADDRESS] })
+})
+
 it('switches to Taiko without a wallet request when the wallet has it', async () => {
   const { connector, store } = await connectToWalletWith(ETHEREUM, TAIKO)
   mockRelay.emit('session_event', {

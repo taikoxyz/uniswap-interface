@@ -88,13 +88,15 @@ export class WalletConnectV2 extends WalletConnect {
     const provider = await this['isomorphicInitialize']()
     if (provider.session) {
       const desiredChainId = typeof chain === 'object' ? chain.chainId : chain
-      const isApproved = getAccounts(provider.session).some(({ chainId }) => chainId === desiredChainId)
-      if (typeof chain === 'object' && !isApproved) {
+      const isApproved = () =>
+        provider.session && getAccounts(provider.session).some(({ chainId }) => chainId === desiredChainId)
+      if (typeof chain === 'object' && !isApproved()) {
         await provider.request({
           method: 'wallet_addEthereumChain',
           params: [{ ...chain, chainId: toHexChainId(chain.chainId) }],
         })
-        return
+        // Only the wallet can add the chain to the session.
+        if (!isApproved()) return
       }
       return super.activate(desiredChainId)
     }
