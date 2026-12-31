@@ -10,17 +10,8 @@ import { useMemo } from 'react'
 import { getClient } from '../thegraph/apollo'
 import { getTokenClientForChain } from './apollo'
 
-/**
- * Volume and fees come from the token subgraph, because the pool subgraph has corrupted values.
- * TODO: Read them from the pool subgraph again when https://github.com/taikoxyz/uniswap-interface/issues/65 is fixed.
- */
 const TAIKO_VOLUME_QUERY = gql`
   query TaikoVolume {
-    factories(first: 1) {
-      id
-      totalVolumeUSD
-      totalFeesUSD
-    }
     pools(first: 1000) {
       id
       volumeUSD
@@ -29,14 +20,42 @@ const TAIKO_VOLUME_QUERY = gql`
   }
 `
 
+interface TaikoVolumeQuery {
+  pools: { id: string; volumeUSD: string; feesUSD: string }[]
+}
+
+function sumUSD(pools: TaikoVolumeQuery['pools'], field: 'volumeUSD' | 'feesUSD') {
+  return pools.reduce((sum, pool) => sum + parseFloat(pool[field]), 0)
+}
+
+/**
+ * Hook to fetch the volume and fees of all pools since launch
+ *
+ * The pool subgraph has a wrong volume for some pools: more than the whole protocol traded. Those pools get the values
+ * of the token subgraph. It is not used for the other pools, because it misses some swaps.
+ * TODO: Remove the token subgraph here when https://github.com/taikoxyz/uniswap-interface/issues/65 is fixed.
+ */
 function useTaikoVolume(chainId: number) {
-  return useQuery<{
-    factories: Array<{ totalVolumeUSD: string; totalFeesUSD: string }>
-    pools: Array<{ id: string; volumeUSD: string; feesUSD: string }>
-  }>(TAIKO_VOLUME_QUERY, {
+  const { data, loading, error } = useQuery<TaikoVolumeQuery>(TAIKO_VOLUME_QUERY, {
+    client: getClient(chainId),
+    pollInterval: 60000,
+  })
+  const tokenSubgraph = useQuery<TaikoVolumeQuery>(TAIKO_VOLUME_QUERY, {
     client: getTokenClientForChain(chainId),
     pollInterval: 60000,
   })
+
+  const pools = useMemo(() => {
+    if (!data || tokenSubgraph.loading) return undefined
+
+    const replacements = tokenSubgraph.data?.pools ?? []
+    const protocolVolume = sumUSD(replacements, 'volumeUSD')
+    return data.pools.map((pool) =>
+      parseFloat(pool.volumeUSD) > protocolVolume ? replacements.find(({ id }) => id === pool.id) ?? pool : pool
+    )
+  }, [data, tokenSubgraph.data, tokenSubgraph.loading])
+
+  return { pools, loading: loading || tokenSubgraph.loading, error }
 }
 
 /**
@@ -154,9 +173,9 @@ export function useTopPoolsTaiko(
 
   // Normalize pools for display
   const normalizedPools = useMemo(() => {
-    if (!data?.pools || !volume.data?.pools) return undefined
+    if (!data?.pools || !volume.pools) return undefined
 
-    const volumeByPool = new Map(volume.data.pools.map((pool) => [pool.id, pool]))
+    const volumeByPool = new Map(volume.pools.map((pool) => [pool.id, pool]))
 
     return data.pools.map((pool): NormalizedTaikoPool => {
       const tvlUSD = parseFloat(pool.totalValueLockedUSD)
@@ -188,7 +207,7 @@ export function useTopPoolsTaiko(
         apr: estimatedApr,
       }
     })
-  }, [data, volume.data])
+  }, [data, volume.pools])
 
   return {
     pools: normalizedPools,
@@ -246,17 +265,16 @@ export function useProtocolStatsTaiko(chainId: number): UseProtocolStatsTaikoRes
 
   const stats = useMemo(() => {
     const factory = data?.factories?.[0]
-    const factoryVolume = volume.data?.factories?.[0]
-    if (!factory || !factoryVolume) return undefined
+    if (!factory || !volume.pools) return undefined
 
     return {
-      totalVolumeUSD: parseFloat(factoryVolume.totalVolumeUSD),
+      totalVolumeUSD: sumUSD(volume.pools, 'volumeUSD'),
       totalValueLockedUSD: parseFloat(factory.totalValueLockedUSD),
-      totalFeesUSD: parseFloat(factoryVolume.totalFeesUSD),
+      totalFeesUSD: sumUSD(volume.pools, 'feesUSD'),
       txCount: parseInt(factory.txCount),
       poolCount: parseInt(factory.poolCount),
     }
-  }, [data, volume.data])
+  }, [data, volume.pools])
 
   return {
     stats,
