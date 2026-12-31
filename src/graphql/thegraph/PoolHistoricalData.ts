@@ -13,7 +13,7 @@ const POOL_HISTORICAL_DATA_QUERY = gql`
       date
       tvlUSD
     }
-    poolHourDatas(first: 48, where: { pool: $poolId, periodStartUnix_gt: $hoursSince }) {
+    poolHourDatas(first: 100, where: { pool: $poolId, periodStartUnix_gte: $hoursSince }) {
       periodStartUnix
       volumeUSD
     }
@@ -34,6 +34,8 @@ function sumVolume(hours: PoolHistoricalDataQuery['poolHourDatas']) {
 
 /**
  * Hook to fetch yesterday's TVL (UTC) of a pool, and its volume in the last 24 hours and in the 24 hours before
+ *
+ * The data is per hour. The last 24 hours include the whole hour in which they start, so that no swap is missed.
  */
 export function usePoolHistoricalData(poolAddress: string, chainId?: ChainId) {
   const { yesterday, currentHour } = useMemo(() => {
@@ -56,7 +58,7 @@ export function usePoolHistoricalData(poolAddress: string, chainId?: ChainId) {
   })
 
   return useMemo(() => {
-    const isLast24H = ({ periodStartUnix }: { periodStartUnix: number }) => periodStartUnix > currentHour - DAY
+    const isLast24H = ({ periodStartUnix }: { periodStartUnix: number }) => periodStartUnix >= currentHour - DAY
     return {
       data: data && {
         tvlUSD: data.poolDayDatas[0]?.tvlUSD,

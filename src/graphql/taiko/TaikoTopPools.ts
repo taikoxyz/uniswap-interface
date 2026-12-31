@@ -5,13 +5,13 @@
  */
 
 import { ApolloError, gql, useQuery } from '@apollo/client'
-import { useMemo } from 'react'
+import { useCallback, useMemo } from 'react'
 
 import { getClient } from '../thegraph/apollo'
 import { getTokenClientForChain } from './apollo'
 
-const TAIKO_VOLUME_QUERY = gql`
-  query TaikoVolume {
+const TOKEN_SUBGRAPH_VOLUME_QUERY = gql`
+  query TokenSubgraphVolume {
     pools(first: 1000) {
       id
       volumeUSD
@@ -20,42 +20,43 @@ const TAIKO_VOLUME_QUERY = gql`
   }
 `
 
-interface TaikoVolumeQuery {
-  pools: { id: string; volumeUSD: string; feesUSD: string }[]
+interface PoolVolume {
+  id: string
+  volumeUSD: string
+  feesUSD: string
 }
 
-function sumUSD(pools: TaikoVolumeQuery['pools'], field: 'volumeUSD' | 'feesUSD') {
+function sumUSD(pools: PoolVolume[], field: 'volumeUSD' | 'feesUSD') {
   return pools.reduce((sum, pool) => sum + parseFloat(pool[field]), 0)
 }
 
 /**
- * Hook to fetch the volume and fees of all pools since launch
+ * Hook to correct the volume and fees of pools from the pool subgraph
  *
  * The pool subgraph has a wrong volume for some pools: more than the whole protocol traded. Those pools get the values
  * of the token subgraph. It is not used for the other pools, because it misses some swaps.
- * TODO: Remove the token subgraph here when https://github.com/taikoxyz/uniswap-interface/issues/65 is fixed.
+ * TODO: Remove this when https://github.com/taikoxyz/uniswap-interface/issues/65 is fixed.
  */
-function useTaikoVolume(chainId: number) {
-  const { data, loading, error } = useQuery<TaikoVolumeQuery>(TAIKO_VOLUME_QUERY, {
-    client: getClient(chainId),
-    pollInterval: 60000,
-  })
-  const tokenSubgraph = useQuery<TaikoVolumeQuery>(TAIKO_VOLUME_QUERY, {
+function useVolumeCorrection(chainId: number) {
+  const { data, loading } = useQuery<{ pools: PoolVolume[] }>(TOKEN_SUBGRAPH_VOLUME_QUERY, {
     client: getTokenClientForChain(chainId),
     pollInterval: 60000,
   })
 
-  const pools = useMemo(() => {
-    if (!data || tokenSubgraph.loading) return undefined
+  const correctVolume = useCallback(
+    <T extends PoolVolume>(pools: T[]): T[] => {
+      const replacements = data?.pools ?? []
+      const protocolVolume = sumUSD(replacements, 'volumeUSD')
+      return pools.map((pool) =>
+        parseFloat(pool.volumeUSD) > protocolVolume
+          ? { ...pool, ...replacements.find(({ id }) => id === pool.id) }
+          : pool
+      )
+    },
+    [data]
+  )
 
-    const replacements = tokenSubgraph.data?.pools ?? []
-    const protocolVolume = sumUSD(replacements, 'volumeUSD')
-    return data.pools.map((pool) =>
-      parseFloat(pool.volumeUSD) > protocolVolume ? replacements.find(({ id }) => id === pool.id) ?? pool : pool
-    )
-  }, [data, tokenSubgraph.data, tokenSubgraph.loading])
-
-  return { pools, loading: loading || tokenSubgraph.loading, error }
+  return { correctVolume, loading }
 }
 
 /**
@@ -80,6 +81,8 @@ interface TaikoPool {
   sqrtPrice: string
   token0Price: string
   token1Price: string
+  volumeUSD: string
+  feesUSD: string
   txCount: string
   totalValueLockedUSD: string
   totalValueLockedToken0: string
@@ -111,6 +114,8 @@ const TAIKO_TOP_POOLS_QUERY = gql`
       sqrtPrice
       token0Price
       token1Price
+      volumeUSD
+      feesUSD
       txCount
       totalValueLockedUSD
       totalValueLockedToken0
@@ -169,18 +174,16 @@ export function useTopPoolsTaiko(
     },
     pollInterval: 60000, // Poll every 60 seconds
   })
-  const volume = useTaikoVolume(chainId)
+  const { correctVolume, loading: loadingCorrection } = useVolumeCorrection(chainId)
 
   // Normalize pools for display
   const normalizedPools = useMemo(() => {
-    if (!data?.pools || !volume.pools) return undefined
+    if (!data?.pools) return undefined
 
-    const volumeByPool = new Map(volume.pools.map((pool) => [pool.id, pool]))
-
-    return data.pools.map((pool): NormalizedTaikoPool => {
+    return correctVolume(data.pools).map((pool): NormalizedTaikoPool => {
       const tvlUSD = parseFloat(pool.totalValueLockedUSD)
-      const volumeUSD = parseFloat(volumeByPool.get(pool.id)?.volumeUSD ?? '0')
-      const feesUSD = parseFloat(volumeByPool.get(pool.id)?.feesUSD ?? '0')
+      const volumeUSD = parseFloat(pool.volumeUSD)
+      const feesUSD = parseFloat(pool.feesUSD)
       const feeTier = parseInt(pool.feeTier)
 
       // Calculate APR: (annual fees / TVL) * 100
@@ -207,12 +210,12 @@ export function useTopPoolsTaiko(
         apr: estimatedApr,
       }
     })
-  }, [data, volume.pools])
+  }, [data, correctVolume])
 
   return {
     pools: normalizedPools,
-    loadingPools: loading || volume.loading,
-    error: error ?? volume.error,
+    loadingPools: loading || loadingCorrection,
+    error,
     refetch,
   }
 }
@@ -227,6 +230,11 @@ const TAIKO_PROTOCOL_STATS_QUERY = gql`
       totalValueLockedUSD
       txCount
       poolCount
+    }
+    pools(first: 1000) {
+      id
+      volumeUSD
+      feesUSD
     }
   }
 `
@@ -257,28 +265,31 @@ export function useProtocolStatsTaiko(chainId: number): UseProtocolStatsTaikoRes
       txCount: string
       poolCount: string
     }>
+    pools: PoolVolume[]
   }>(TAIKO_PROTOCOL_STATS_QUERY, {
     client,
     pollInterval: 60000,
   })
-  const volume = useTaikoVolume(chainId)
+  const { correctVolume, loading: loadingCorrection } = useVolumeCorrection(chainId)
 
   const stats = useMemo(() => {
-    const factory = data?.factories?.[0]
-    if (!factory || !volume.pools) return undefined
+    if (!data?.factories?.[0]) return undefined
+
+    const factory = data.factories[0]
+    const pools = correctVolume(data.pools)
 
     return {
-      totalVolumeUSD: sumUSD(volume.pools, 'volumeUSD'),
+      totalVolumeUSD: sumUSD(pools, 'volumeUSD'),
       totalValueLockedUSD: parseFloat(factory.totalValueLockedUSD),
-      totalFeesUSD: sumUSD(volume.pools, 'feesUSD'),
+      totalFeesUSD: sumUSD(pools, 'feesUSD'),
       txCount: parseInt(factory.txCount),
       poolCount: parseInt(factory.poolCount),
     }
-  }, [data, volume.pools])
+  }, [data, correctVolume])
 
   return {
     stats,
-    loading: loading || volume.loading,
-    error: error ?? volume.error,
+    loading: loading || loadingCorrection,
+    error,
   }
 }
