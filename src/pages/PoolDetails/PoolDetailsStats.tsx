@@ -59,7 +59,6 @@ interface PoolData {
   totalValueLockedUSD?: string
   totalValueLockedToken0?: string
   totalValueLockedToken1?: string
-  volumeUSD?: string
   token0?: Token
   token1?: Token
   feeTier?: string
@@ -107,24 +106,25 @@ function formatTokenAmount(value: string): string {
 
 export function PoolDetailsStats({ poolData, poolAddress, chainId }: PoolDetailsStatsProps) {
   // Fetch historical data for percentage change calculations
-  const { data: historicalData } = usePoolHistoricalData(poolAddress || '', chainId, 1)
+  const { data: historicalData } = usePoolHistoricalData(poolAddress || '', chainId)
 
   if (!poolData) return null
 
   const tvl = poolData.totalValueLockedUSD ? parseFloat(poolData.totalValueLockedUSD) : 0
-  const volume = poolData.volumeUSD ? parseFloat(poolData.volumeUSD) : 0
+  const volume = historicalData?.volumeUSD24H
   const feeTier = poolData.feeTier ? parseInt(poolData.feeTier) / 10000 : 0
-  const fees = volume * (feeTier / 100)
+  const fees = volume === undefined ? undefined : volume * (feeTier / 100)
 
   // Calculate APR: (24H Fees / TVL) * 365 * 100
-  const apr = tvl > 0 ? (fees / tvl) * 365 * 100 : 0
+  const apr = fees === undefined ? undefined : tvl > 0 ? (fees / tvl) * 365 * 100 : 0
 
   // Calculate percentage changes
   const previousTvl = historicalData?.tvlUSD ? parseFloat(historicalData.tvlUSD) : 0
-  const previousVolume = historicalData?.volumeUSD ? parseFloat(historicalData.volumeUSD) : 0
+  const previousVolume = historicalData?.previousVolumeUSD24H ?? 0
 
   const tvlChange = previousTvl > 0 ? ((tvl - previousTvl) / previousTvl) * 100 : 0
-  const volumeChange = previousVolume > 0 ? ((volume - previousVolume) / previousVolume) * 100 : 0
+  const volumeChange =
+    volume !== undefined && previousVolume > 0 ? ((volume - previousVolume) / previousVolume) * 100 : 0
 
   const token0Amount = poolData.totalValueLockedToken0 ? formatTokenAmount(poolData.totalValueLockedToken0) : '0'
   const token1Amount = poolData.totalValueLockedToken1 ? formatTokenAmount(poolData.totalValueLockedToken1) : '0'
@@ -155,7 +155,7 @@ export function PoolDetailsStats({ poolData, poolAddress, chainId }: PoolDetails
           <StatLabel>
             <Trans>Total APR</Trans>
           </StatLabel>
-          <StatValue style={{ color: '#1C6E42' }}>{apr.toFixed(2)}%</StatValue>
+          <StatValue style={{ color: '#1C6E42' }}>{apr === undefined ? '-' : `${apr.toFixed(2)}%`}</StatValue>
         </Column>
       </StatRow>
 
@@ -181,7 +181,7 @@ export function PoolDetailsStats({ poolData, poolAddress, chainId }: PoolDetails
             <Trans>24H volume</Trans>
           </StatLabel>
           <Row gap="sm" align="center">
-            <StatValue>{formatNumber(volume)}</StatValue>
+            <StatValue>{volume === undefined ? '-' : formatNumber(volume)}</StatValue>
             {historicalData && volumeChange !== 0 && (
               <PercentageChange positive={volumeChange > 0}>
                 {volumeChange > 0 ? '↑' : '↓'} {Math.abs(volumeChange).toFixed(2)}%
@@ -196,7 +196,7 @@ export function PoolDetailsStats({ poolData, poolAddress, chainId }: PoolDetails
           <StatLabel>
             <Trans>24H fees</Trans>
           </StatLabel>
-          <StatValue>{formatNumber(fees)}</StatValue>
+          <StatValue>{fees === undefined ? '-' : formatNumber(fees)}</StatValue>
         </Column>
       </StatRow>
     </StatsContainer>

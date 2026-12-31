@@ -5,9 +5,66 @@
  */
 
 import { ApolloError, gql, useQuery } from '@apollo/client'
-import { useMemo } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { getClient } from '../thegraph/apollo'
+import { getTokenClientForChain } from './apollo'
+
+const TOKEN_SUBGRAPH_VOLUME_QUERY = gql`
+  query TokenSubgraphVolume {
+    pools(first: 1000) {
+      id
+      volumeUSD
+      feesUSD
+    }
+  }
+`
+
+interface PoolVolume {
+  id: string
+  volumeUSD: string
+  feesUSD: string
+}
+
+function sumUSD(pools: PoolVolume[], field: 'volumeUSD' | 'feesUSD') {
+  return pools.reduce((sum, pool) => sum + parseFloat(pool[field]), 0)
+}
+
+/**
+ * Hook to correct the volume and fees of pools from the pool subgraph
+ *
+ * The pool subgraph has a wrong volume for some pools: more than the whole protocol traded. Those pools get the values
+ * of the token subgraph. It is not used for the other pools, because it misses some swaps.
+ * TODO: Remove this when https://github.com/taikoxyz/uniswap-interface/issues/65 is fixed.
+ */
+function useVolumeCorrection(chainId: number) {
+  const { data, loading } = useQuery<{ pools: PoolVolume[] }>(TOKEN_SUBGRAPH_VOLUME_QUERY, {
+    client: getTokenClientForChain(chainId),
+    pollInterval: 60000,
+  })
+
+  // Without an answer of the token subgraph, show the page with the uncorrected values.
+  const [timedOut, setTimedOut] = useState(false)
+  useEffect(() => {
+    const timeout = setTimeout(() => setTimedOut(true), 5000)
+    return () => clearTimeout(timeout)
+  }, [])
+
+  const correctVolume = useCallback(
+    <T extends PoolVolume>(pools: T[]): T[] => {
+      const replacements = data?.pools ?? []
+      const protocolVolume = sumUSD(replacements, 'volumeUSD')
+      return pools.map((pool) =>
+        parseFloat(pool.volumeUSD) > protocolVolume
+          ? { ...pool, ...replacements.find(({ id }) => id === pool.id) }
+          : pool
+      )
+    },
+    [data]
+  )
+
+  return { correctVolume, loading: loading && !timedOut }
+}
 
 /**
  * Pool data structure from Goldsky V3 subgraph
@@ -124,12 +181,13 @@ export function useTopPoolsTaiko(
     },
     pollInterval: 60000, // Poll every 60 seconds
   })
+  const { correctVolume, loading: loadingCorrection } = useVolumeCorrection(chainId)
 
   // Normalize pools for display
   const normalizedPools = useMemo(() => {
     if (!data?.pools) return undefined
 
-    return data.pools.map((pool): NormalizedTaikoPool => {
+    return correctVolume(data.pools).map((pool): NormalizedTaikoPool => {
       const tvlUSD = parseFloat(pool.totalValueLockedUSD)
       const volumeUSD = parseFloat(pool.volumeUSD)
       const feesUSD = parseFloat(pool.feesUSD)
@@ -159,11 +217,11 @@ export function useTopPoolsTaiko(
         apr: estimatedApr,
       }
     })
-  }, [data])
+  }, [data, correctVolume])
 
   return {
     pools: normalizedPools,
-    loadingPools: loading,
+    loadingPools: loading || loadingCorrection,
     error,
     refetch,
   }
@@ -176,11 +234,14 @@ const TAIKO_PROTOCOL_STATS_QUERY = gql`
   query TaikoProtocolStats {
     factories(first: 1) {
       id
-      totalVolumeUSD
-      totalFeesUSD
       totalValueLockedUSD
       txCount
       poolCount
+    }
+    pools(first: 1000) {
+      id
+      volumeUSD
+      feesUSD
     }
   }
 `
@@ -207,34 +268,35 @@ export function useProtocolStatsTaiko(chainId: number): UseProtocolStatsTaikoRes
 
   const { data, loading, error } = useQuery<{
     factories: Array<{
-      totalVolumeUSD: string
-      totalFeesUSD: string
       totalValueLockedUSD: string
       txCount: string
       poolCount: string
     }>
+    pools: PoolVolume[]
   }>(TAIKO_PROTOCOL_STATS_QUERY, {
     client,
     pollInterval: 60000,
   })
+  const { correctVolume, loading: loadingCorrection } = useVolumeCorrection(chainId)
 
   const stats = useMemo(() => {
     if (!data?.factories?.[0]) return undefined
 
     const factory = data.factories[0]
+    const pools = correctVolume(data.pools)
 
     return {
-      totalVolumeUSD: parseFloat(factory.totalVolumeUSD),
+      totalVolumeUSD: sumUSD(pools, 'volumeUSD'),
       totalValueLockedUSD: parseFloat(factory.totalValueLockedUSD),
-      totalFeesUSD: parseFloat(factory.totalFeesUSD),
+      totalFeesUSD: sumUSD(pools, 'feesUSD'),
       txCount: parseInt(factory.txCount),
       poolCount: parseInt(factory.poolCount),
     }
-  }, [data])
+  }, [data, correctVolume])
 
   return {
     stats,
-    loading,
+    loading: loading || loadingCorrection,
     error,
   }
 }

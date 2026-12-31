@@ -1,5 +1,4 @@
 import { Trans } from '@lingui/macro'
-import { useWeb3React } from '@web3-react/core'
 import { getDefaultChainId } from 'config/chains'
 import { useProtocolStatsTaiko } from 'graphql/taiko/TaikoTopPools'
 import { useMemo } from 'react'
@@ -64,9 +63,7 @@ function formatCount(value: number | undefined): string {
 }
 
 export function ProtocolStats() {
-  const { chainId } = useWeb3React()
-  const activeChainId = chainId || getDefaultChainId()
-  const { stats, loading } = useProtocolStatsTaiko(activeChainId)
+  const { stats, loading } = useProtocolStatsTaiko(getDefaultChainId())
 
   const formattedStats = useMemo(() => {
     if (!stats) return null

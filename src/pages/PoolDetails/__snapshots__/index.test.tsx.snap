@@ -936,7 +936,7 @@ exports[`PoolDetailsPage pool header is displayed when data is received from the
               class="c8 css-1jyz67g"
               style="color: rgb(28, 110, 66);"
             >
-              17274.00%
+              -
             </div>
           </div>
         </div>
@@ -979,7 +979,7 @@ exports[`PoolDetailsPage pool header is displayed when data is received from the
               <div
                 class="c8 css-1jyz67g"
               >
-                $394920.16M
+                -
               </div>
             </div>
           </div>
@@ -998,7 +998,7 @@ exports[`PoolDetailsPage pool header is displayed when data is received from the
             <div
               class="c8 css-1jyz67g"
             >
-              $197.46M
+              -
             </div>
           </div>
         </div>
