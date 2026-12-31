@@ -1,3 +1,5 @@
+import type { SessionTypes } from '@walletconnect/types'
+import { AddEthereumChainParameter } from '@web3-react/types'
 import { URI_AVAILABLE, WalletConnect, WalletConnectConstructorArgs } from '@web3-react/walletconnect-v2'
 import { sendAnalyticsEvent } from 'analytics'
 import { L1_CHAIN_IDS, L2_CHAIN_IDS } from 'constants/chains'
@@ -16,6 +18,20 @@ const RPC_URLS_WITHOUT_FALLBACKS = Object.entries(RPC_URLS).reduce(
   }),
   {}
 )
+
+function toHexChainId(chainId: number) {
+  return `0x${chainId.toString(16)}`
+}
+
+function getAccounts(session: SessionTypes.Struct) {
+  return Object.values(session.namespaces)
+    .flatMap(({ accounts }) => accounts)
+    .map((account) => {
+      const [, chainId, address] = account.split(':')
+      return { chainId: Number(chainId), address }
+    })
+}
+
 export class WalletConnectV2 extends WalletConnect {
   ANALYTICS_EVENT = 'Wallet Connect QR Scan'
   constructor({
@@ -29,14 +45,23 @@ export class WalletConnectV2 extends WalletConnect {
       actions,
       options: {
         projectId: process.env.REACT_APP_WALLET_CONNECT_PROJECT_ID as string,
-        chains: [defaultChainId],
-        optionalChains: [...L1_CHAIN_IDS, ...L2_CHAIN_IDS],
+        // No chain is required, because a wallet that does not have a required chain may never answer the request.
+        optionalChains: [defaultChainId, ...L1_CHAIN_IDS, ...L2_CHAIN_IDS],
         showQrModal: qrcode,
         rpcMap: RPC_URLS_WITHOUT_FALLBACKS,
         // as of 6/16/2023 there are no docs for `optionalMethods`
         // this set of optional methods fixes a bug we encountered where permit2 signatures were never received from the connected wallet
         // source: https://uniswapteam.slack.com/archives/C03R5G8T8BH/p1686858618164089?thread_ts=1686778867.145689&cid=C03R5G8T8BH
-        optionalMethods: ['eth_signTypedData', 'eth_signTypedData_v4', 'eth_sign'],
+        optionalMethods: [
+          'eth_sendTransaction',
+          'personal_sign',
+          'eth_signTypedData',
+          'eth_signTypedData_v4',
+          'eth_sign',
+          'wallet_switchEthereumChain',
+          'wallet_addEthereumChain',
+        ],
+        optionalEvents: ['chainChanged', 'accountsChanged'],
         qrModalOptions: {
           desktopWallets: undefined,
           enableExplorer: true,
@@ -57,9 +82,37 @@ export class WalletConnectV2 extends WalletConnect {
     })
   }
 
-  activate(chainId?: number) {
+  async activate(chain?: number | AddEthereumChainParameter) {
     sendAnalyticsEvent(this.ANALYTICS_EVENT)
-    return super.activate(chainId)
+
+    const provider = await this['isomorphicInitialize']()
+    if (provider.session) {
+      const desiredChainId = typeof chain === 'object' ? chain.chainId : chain
+      const isApproved = () =>
+        provider.session && getAccounts(provider.session).some(({ chainId }) => chainId === desiredChainId)
+      if (typeof chain === 'object' && !isApproved()) {
+        await provider.request({
+          method: 'wallet_addEthereumChain',
+          params: [{ ...chain, chainId: toHexChainId(chain.chainId) }],
+        })
+        // Only the wallet can add the chain to the session.
+        if (!isApproved()) return
+      }
+      return super.activate(desiredChainId)
+    }
+
+    // The SDK stores the chains that an earlier request required, and would require them again.
+    provider.signer.namespaces = undefined
+    await super.activate()
+    if (!provider.session) return
+
+    // Without required chains, the SDK does not check which chains the wallet approved, and does not store the one in use.
+    const accounts = getAccounts(provider.session)
+    const { chainId } = accounts.find((account) => account.chainId === provider.chainId) ?? accounts[0]
+    await provider.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: toHexChainId(chainId) }] })
+    this.actions.update({
+      accounts: accounts.filter((account) => account.chainId === chainId).map((account) => account.address),
+    })
   }
 }
 
