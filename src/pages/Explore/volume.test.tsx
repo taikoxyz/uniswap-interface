@@ -50,7 +50,7 @@ const TOKEN_SUBGRAPH = {
   ],
 }
 
-function mockSubgraphs(tokenSubgraph: string | { status: number }) {
+function mockSubgraphs(tokenSubgraph: string | { status: number } | Promise<string>) {
   fetchMock.mockResponse(async (request) => {
     if (request.url.includes('v3-tokens-taiko')) return tokenSubgraph
     if (request.url.includes('uniswap-v3-taiko')) return JSON.stringify({ data: POOL_SUBGRAPH })
@@ -66,7 +66,10 @@ beforeEach(async () => {
   fetchMock.resetMocks()
   mockSubgraphs(JSON.stringify({ data: TOKEN_SUBGRAPH }))
 })
-afterEach(() => fetchMock.disableMocks())
+afterEach(() => {
+  jest.useRealTimers()
+  fetchMock.disableMocks()
+})
 
 it('shows the total volume and fees without the wrong values', async () => {
   render(<ProtocolStats />)
@@ -97,4 +100,12 @@ it('still shows the pools when the token subgraph is down', async () => {
 
   expect(await screen.findByText('$16.42M')).toBeInTheDocument()
   expect(screen.getByText('>$999T')).toBeInTheDocument()
+})
+
+it('still shows the pools when the token subgraph does not answer', async () => {
+  jest.useFakeTimers()
+  mockSubgraphs(new Promise(() => undefined))
+  render(<PoolsTable />)
+
+  expect(await screen.findByText('$16.42M', {}, { timeout: 6000 })).toBeInTheDocument()
 })
