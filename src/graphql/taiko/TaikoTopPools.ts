@@ -5,7 +5,7 @@
  */
 
 import { ApolloError, gql, useQuery } from '@apollo/client'
-import { useCallback, useMemo } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { getClient } from '../thegraph/apollo'
 import { getTokenClientForChain } from './apollo'
@@ -43,6 +43,13 @@ function useVolumeCorrection(chainId: number) {
     pollInterval: 60000,
   })
 
+  // Without an answer of the token subgraph, show the page with the uncorrected values.
+  const [timedOut, setTimedOut] = useState(false)
+  useEffect(() => {
+    const timeout = setTimeout(() => setTimedOut(true), 5000)
+    return () => clearTimeout(timeout)
+  }, [])
+
   const correctVolume = useCallback(
     <T extends PoolVolume>(pools: T[]): T[] => {
       const replacements = data?.pools ?? []
@@ -56,7 +63,7 @@ function useVolumeCorrection(chainId: number) {
     [data]
   )
 
-  return { correctVolume, loading }
+  return { correctVolume, loading: loading && !timedOut }
 }
 
 /**
